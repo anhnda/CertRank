@@ -307,8 +307,12 @@ def redundancy_degree(L: torch.Tensor, n: int, A: int, eps: float) -> int:
     return int(pc[ok].min())
 
 
-def deletion_witness_lower(R: torch.Tensor, s: torch.Tensor, n: int, m: int) -> torch.Tensor:
-    """C28: lower[S] = max{ R_m(S), [s(S)]_+ },  R_m(S) = max_{D ⊆ N∖S, |D|<=m} R(N∖D)  (<= R(S))."""
+def deletion_witness_Rm(R: torch.Tensor, n: int, m: int) -> torch.Tensor:
+    """C26: R_m(S) = max_{D ⊆ N∖S, |D|<=m} R(N∖D)  (<= R(S) vì R antitone).
+
+    Chỉ cần các residual R(N∖D), |D| <= m; trên mask nhị phân, R(N∖D) cần g tại {N∖D' : D' ⊆ D},
+    nên tổng chi phí là Σ_{r<=m} C(n, r) point queries cho MỌI S cùng lúc.
+    """
     idx = all_masks(n)
     full = full_mask(n)
     pc = popcount_table(n)
@@ -316,5 +320,9 @@ def deletion_witness_lower(R: torch.Tensor, s: torch.Tensor, n: int, m: int) -> 
     small = pc <= m
     w[small] = R[idx[small] ^ full]
     best_over_D = subset_max(w, n)        # best_over_D[X] = max_{D ⊆ X, |D|<=m} R(N∖D)
-    Rm = best_over_D[idx ^ full]          # đánh giá tại X = N∖S
-    return torch.maximum(Rm, s.clamp(min=0.0))
+    return best_over_D[idx ^ full]        # đánh giá tại X = N∖S
+
+
+def deletion_witness_lower(R: torch.Tensor, s: torch.Tensor, n: int, m: int) -> torch.Tensor:
+    """C28: lower[S] = max{ R_m(S), [s(S)]_+ }."""
+    return torch.maximum(deletion_witness_Rm(R, n, m), s.clamp(min=0.0))

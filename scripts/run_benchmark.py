@@ -70,8 +70,10 @@ def main():
         per_k.extend(rk_)
         per_rank.extend(rr)
         bad = sum(not r["cert_ok"] for r in rk_)
+        idres = max(img["sup_identity_resid"], img["ins_identity_resid"])
         print(f"[{fi}/{len(files)}] {path.stem}: n={img['n']} scale={img['scale']:.4f} "
-              f"mu={img['mu_binary']:.4f} cert_violations={bad}  [{time.time() - t0:.1f}s]")
+              f"mu={img['mu_binary']:.4f} k_eps={img['k_eps']} cert_violations={bad} "
+              f"identity_resid={idres:.2e}  [{time.time() - t0:.1f}s]")
         # ghi lại sau mỗi ảnh để không mất kết quả nếu dừng giữa chừng
         pd.DataFrame(per_image).to_csv(out / "per_image.csv", index=False)
         pd.DataFrame(per_image_k).to_csv(out / "per_image_k.csv", index=False)

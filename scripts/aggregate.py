@@ -3,12 +3,18 @@
 
 Ví dụ:
     python scripts/aggregate.py --results runs/results
+    python scripts/aggregate.py --results runs/results --boot 20000 --no-plots
+
+Regime: với mỗi ảnh, k_ε = min{k : R*_k <= ε} (supremum). Các bảng "REGIME" chỉ lấy 1 <= k <= k_ε,
+là vùng bài toán sufficiency còn khó; vùng k > k_ε có R*_k ≈ 0.
+LƯU Ý code: luôn dùng df["sem"], không dùng df.sem (trùng method DataFrame.sem).
 """
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 
@@ -16,10 +22,61 @@ def section(title):
     print(f"\n{'=' * 8} {title} {'=' * 8}")
 
 
+def sel(df, sem=None, obj=None, method=None):
+    m = pd.Series(True, index=df.index)
+    if sem is not None:
+        m &= df["sem"] == sem
+    if obj is not None:
+        m &= df["obj"] == obj
+    if method is not None:
+        m &= df["method"] == method
+    return df[m]
+
+
+def attach_k_eps(pk, pi, pik):
+    """Gắn cột k_eps (lấy từ per_image, hoặc tính lại từ per_image_k nếu là kết quả cũ)."""
+    if "k_eps" in pi.columns:
+        ke = pi[["image", "k_eps"]]
+    else:
+        tmp = pik.merge(pi[["image", "eps"]], on="image")
+        tmp = tmp[tmp["R_opt"] <= tmp["eps"] * (1 + 1e-9)]
+        ke = tmp.groupby("image")["k"].min().rename("k_eps").reset_index()
+    return pk.merge(ke, on="image", how="left")
+
+
+def paired_bootstrap(df, sem, obj, refs, metric="reg_norm", B=10000, seed=0):
+    """Chênh lệch paired theo ảnh: diff = metric(method) - metric(ref), trung bình trên k của mỗi ảnh.
+    diff > 0  =>  method TỆ hơn ref (regret cao hơn)."""
+    sub = sel(df, sem, obj)
+    per_img = sub.groupby(["image", "method"])[metric].mean().unstack("method").dropna(axis=0)
+    if per_img.empty:
+        return pd.DataFrame()
+    rng = np.random.default_rng(seed)
+    nimg = len(per_img)
+    boot_idx = rng.integers(0, nimg, size=(B, nimg))
+    rows = []
+    for ref in refs:
+        if ref not in per_img.columns:
+            continue
+        for m in per_img.columns:
+            if m == ref:
+                continue
+            d = (per_img[m] - per_img[ref]).to_numpy()
+            boot = d[boot_idx].mean(axis=1)
+            lo, hi = np.percentile(boot, [2.5, 97.5])
+            verdict = "TỆ hơn" if lo > 0 else ("TỐT hơn" if hi < 0 else "không phân biệt")
+            rows.append(dict(sem=sem, obj=obj, ref=ref, method=m, mean_diff=d.mean(), ci_lo=lo, ci_hi=hi,
+                             frac_imgs_better=float((d < -1e-12).mean()),
+                             frac_imgs_worse=float((d > 1e-12).mean()), verdict=verdict, n_img=nimg))
+    return pd.DataFrame(rows)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--results", required=True)
     ap.add_argument("--tol", type=float, default=1e-7, help="tol tuyệt đối cho sanity check")
+    ap.add_argument("--boot", type=int, default=10000, help="số mẫu bootstrap")
+    ap.add_argument("--refs", default="greedy,cert,shapley", help="method tham chiếu cho so sánh paired")
     ap.add_argument("--no-plots", action="store_true")
     args = ap.parse_args()
 
@@ -28,42 +85,83 @@ def main():
     pr = pd.read_csv(d / "per_rank.csv")
     pi = pd.read_csv(d / "per_image.csv")
     pik = pd.read_csv(d / "per_image_k.csv")
-    pd.set_option("display.width", 220)
-    pd.set_option("display.max_columns", 60)
-    pd.set_option("display.max_rows", 200)
+    pd.set_option("display.width", 250)
+    pd.set_option("display.max_columns", 80)
+    pd.set_option("display.max_rows", 300)
+    pd.set_option("display.float_format", lambda x: f"{x:.4f}")
     tol = args.tol
+    refs = [r for r in args.refs.split(",") if r]
+    pk = attach_k_eps(pk, pi, pik)
 
     # ------------------------------------------------------------------ sanity
     section("SANITY (mọi số dưới đây phải = 0, hoặc ≈ 0 với residual)")
-    # LƯU Ý: không dùng pk.sem (trùng với method DataFrame.sem) -> luôn dùng pk["sem"]
     print("U_k < Reg_k (vi phạm certificate):", int((~pk["cert_ok"].astype(bool)).sum()))
-    ss = pk[(pk["sem"] == "sup") & (pk["obj"] == "suff")]
-    if ss.empty:
-        raise SystemExit("LỖI: không có dòng sup/suff trong per_k.csv — sanity check sẽ vô nghĩa")
-    for col in ["c22", "c23_cert", "c23_oracle"] + sorted(c for c in pk.columns if c.startswith("c28_m")):
-        if col in ss:
-            print(f"{col} < reg:", int((ss[col] < ss.reg - tol).sum()))
-    if "c22a_resid" in ss:
-        print("max |C22-A residual|:", float(ss.c22a_resid.abs().max()))
-    sn = pk[(pk["sem"] == "sup") & (pk["obj"] == "nec")]
-    if sn.empty:
-        raise SystemExit("LỖI: không có dòng sup/nec trong per_k.csv")
-    print(f"(số dòng kiểm tra: sup/suff = {len(ss)}, sup/nec = {len(sn)})")
-    if "c25" in sn:
-        print("c25 < reg:", int((sn.c25 < sn.reg - tol).sum()),
-              "| max |C25 identity residual|:", float(sn.c25a_resid.abs().max()))
-    print("c_k ngoài [min h, h(S_I*)]:", int((~pik.c_k_in_range.astype(bool)).sum()))
+    ss_all = sel(pk, "sup", "suff")
+    sn_all = sel(pk, "sup", "nec")
+    if ss_all.empty or sn_all.empty:
+        raise SystemExit("LỖI: thiếu dòng sup/suff hoặc sup/nec — sanity check sẽ vô nghĩa")
+    print(f"(số dòng kiểm tra: sup/suff = {len(ss_all)}, sup/nec = {len(sn_all)})")
+    bound_cols = ["c22", "c23_cert", "c23_oracle"] + sorted(c for c in pk.columns if c.startswith(("c28_m", "c28p_m")))
+    for col in bound_cols:
+        print(f"{col} < reg:", int((ss_all[col] < ss_all["reg"] - tol).sum()))
+    print("max |C22-A residual|:", float(ss_all["c22a_resid"].abs().max()))
+    print("c25 < reg:", int((sn_all["c25"] < sn_all["reg"] - tol).sum()),
+          "| max |C25 identity residual|:", float(sn_all["c25a_resid"].abs().max()))
+    print("c_k ngoài [min h, h(S_I*)]:", int((~pik["c_k_in_range"].astype(bool)).sum()))
+    for col in ("sup_identity_resid", "ins_identity_resid"):
+        if col in pi.columns:
+            print(f"max {col} (M_nec − M_suff):", float(pi[col].max()))
 
-    # -------------------------------------------------- regret và certificate
-    inner = pk[(pk.k > 0) & (pk.k < pk.n)].copy()
-    section("REGRET / CERTIFICATE theo (sem, obj, method) — trung bình trên ảnh và k ∈ (0, n), chuẩn hóa theo R(∅)")
-    summ = (inner.groupby(["sem", "obj", "method"])
-            .agg(reg_norm=("reg_norm", "mean"), U_norm=("U_norm", "mean"),
-                 slack_norm=("slack_norm", "mean"), frac_opt=("is_opt", "mean"),
-                 worst_reg_norm=("reg_norm", "max"), rows=("k", "size"))
-            .reset_index().sort_values(["sem", "obj", "reg_norm"]))
-    print(summ.to_string(index=False))
-    summ.to_csv(d / "summary_regret.csv", index=False)
+    # ---------------------------------------------------------------- regime
+    section("REGIME: k_ε = min{k : R*_k <= ε}  (phân bố trên ảnh)")
+    print(pi["k_eps"].describe().to_string() if "k_eps" in pi.columns
+          else pk.groupby("image")["k_eps"].first().describe().to_string())
+
+    inner = pk[(pk["k"] > 0) & (pk["k"] < pk["n"])]
+    regime = pk[(pk["k"] >= 1) & (pk["k"] <= pk["k_eps"])]
+
+    def summarize(df):
+        return (df.groupby(["sem", "obj", "method"])
+                .agg(reg_norm=("reg_norm", "mean"), U_norm=("U_norm", "mean"),
+                     slack_norm=("slack_norm", "mean"), frac_opt=("is_opt", "mean"),
+                     worst_reg_norm=("reg_norm", "max"), rows=("k", "size"))
+                .reset_index().sort_values(["sem", "obj", "reg_norm"]))
+
+    section("REGRET — REGIME 1 <= k <= k_ε (sufficiency; necessity dùng cùng dải k để tham khảo)")
+    s_reg = summarize(regime)
+    print(s_reg.to_string(index=False))
+    s_reg.to_csv(d / "summary_regret_regime.csv", index=False)
+
+    section("REGRET — mọi k ∈ (0, n)")
+    s_all = summarize(inner)
+    print(s_all.to_string(index=False))
+    s_all.to_csv(d / "summary_regret.csv", index=False)
+
+    section("REGRET THEO k (reg_norm trung bình)")
+    pieces = []
+    for sem, obj in [("sup", "suff"), ("sup", "nec"), ("ins", "suff"), ("ins", "nec")]:
+        sub = sel(pk, sem, obj)
+        if sub.empty:
+            continue
+        piv = sub.pivot_table(index="method", columns="k", values="reg_norm", aggfunc="mean")
+        print(f"\n-- {sem}/{obj} --")
+        print(piv.to_string())
+        piv.insert(0, "obj", obj)
+        piv.insert(0, "sem", sem)
+        pieces.append(piv.reset_index())
+    if pieces:
+        pd.concat(pieces).to_csv(d / "summary_regret_by_k.csv", index=False)
+
+    section("SO SÁNH PAIRED + BOOTSTRAP 95% CI — REGIME (diff = method − ref; > 0 là method tệ hơn)")
+    boots = []
+    for sem, obj in [("sup", "suff"), ("sup", "nec"), ("ins", "suff"), ("ins", "nec")]:
+        b = paired_bootstrap(regime, sem, obj, refs, B=args.boot)
+        if not b.empty:
+            boots.append(b)
+            print(f"\n-- {sem}/{obj} --")
+            print(b.drop(columns=["sem", "obj"]).sort_values(["ref", "mean_diff"]).to_string(index=False))
+    if boots:
+        pd.concat(boots).to_csv(d / "summary_paired_regime.csv", index=False)
 
     section("RANKING-LEVEL: B(π), W(π) (chuẩn hóa), vi phạm ▷")
     viol_cols = [c for c in pr.columns if c.startswith("strict_viol@")]
@@ -71,35 +169,56 @@ def main():
     print(rsum.to_string(index=False))
     rsum.to_csv(d / "summary_ranking.csv", index=False)
 
-    # ------------------------------------------------- chuyển guarantee semantics
-    if len(ss):
-        section("SUP/SUFF: độ rộng bound (bound − Reg_R)/scale, và h(A), r_ε")
-        ss = ss[(ss.k > 0) & (ss.k < ss.n)].copy()
-        cols = ["c22", "c23_cert", "c23_oracle"] + sorted(c for c in ss.columns if c.startswith("c28_m"))
-        for col in cols:
-            ss[f"w_{col}"] = (ss[col] - ss.reg) / ss.scale
-        ss["h_A_norm"] = ss.h_A / ss.scale
-        ss["reg_ins_norm"] = ss.reg_ins / ss.scale
-        wcols = [f"w_{c}" for c in cols] + ["h_A_norm", "reg_ins_norm", "r_eps"]
-        wsum = ss.groupby("method")[wcols].mean().reset_index()
-        print(wsum.to_string(index=False))
-        wsum.to_csv(d / "summary_bounds_sup_suff.csv", index=False)
+    # ------------------------------------------- bounds: độ rộng và chi phí query
+    section("SUP/SUFF: độ rộng bound (bound − Reg_R)/scale theo method, k ∈ (0, n)")
+    ss = ss_all[(ss_all["k"] > 0) & (ss_all["k"] < ss_all["n"])].copy()
+    wcols = []
+    for col in bound_cols:
+        ss[f"w_{col}"] = (ss[col] - ss["reg"]) / ss["scale"]
+        wcols.append(f"w_{col}")
+    ss["h_A_norm"] = ss["h_A"] / ss["scale"]
+    ss["reg_ins_norm"] = ss["reg_ins"] / ss["scale"]
+    wsum = ss.groupby("method")[wcols + ["h_A_norm", "reg_ins_norm", "r_eps"]].mean().reset_index()
+    print(wsum.to_string(index=False))
+    wsum.to_csv(d / "summary_bounds_sup_suff.csv", index=False)
 
-    section("SEMANTICS theo k: c_k, ω_k (chuẩn hóa), tỉ lệ optimum trùng nhau")
-    pik["c_k_norm"] = pik.c_k / pik.scale
-    pik["omega_norm"] = pik.omega_k / pik.scale
-    ksum = pik.groupby("k")[["c_k_norm", "omega_norm", "same_opt_set"]].mean().reset_index()
+    qcols = [c for c in ss.columns if c.startswith("q_")]
+    if qcols:
+        section("SUP/SUFF theo k (tập của GREEDY): độ rộng /scale và chi phí query /2^n")
+        gk = sel(ss_all, method="greedy").copy()
+        gk["U_slack"] = (gk["U"] - gk["reg"]) / gk["scale"]
+        cols_w = ["U_slack"]
+        for col in ["c23_oracle"] + sorted(c for c in gk.columns if c.startswith(("c28_m", "c28p_m"))):
+            gk[f"w_{col}"] = (gk[col] - gk["reg"]) / gk["scale"]
+            cols_w.append(f"w_{col}")
+        for col in qcols:
+            gk[f"{col}_frac"] = gk[col] / (2.0 ** gk["n"])
+        cols_q = [f"{c}_frac" for c in qcols]
+        tab = gk.groupby("k")[cols_w + cols_q].mean()
+        print("(U cần toàn bộ ma trận e ≈ 2^n − 1 query; q_RA = face của A; c28p chỉ cần thêm Σ_{r<=m} C(n,r) mask)")
+        print(tab.to_string())
+        tab.to_csv(d / "summary_bounds_by_k_greedy.csv")
+
+    section("SEMANTICS theo k: R*_k, overshoot, c_k, ω_k (chuẩn hóa)")
+    pik["c_k_norm"] = pik["c_k"] / pik["scale"]
+    pik["omega_norm"] = pik["omega_k"] / pik["scale"]
+    if "R_opt_norm" not in pik.columns:
+        pik["R_opt_norm"] = pik["R_opt"] / pik["scale"]
+        pik["s_opt_neg"] = pik["s_opt"] < 0
+        pik["overshoot_norm"] = (-pik["s_opt"]).clip(lower=0) / pik["scale"]
+    ksum = pik.groupby("k")[["R_opt_norm", "s_opt_neg", "overshoot_norm", "c_k_norm",
+                             "omega_norm", "same_opt_set"]].mean().reset_index()
     print(ksum.to_string(index=False))
     ksum.to_csv(d / "summary_semantics_by_k.csv", index=False)
 
     section("PER-IMAGE: μ, vi phạm monotone / submodular, quan hệ ▷")
-    pi["mu_norm"] = pi.mu_binary / pi.scale
-    pi["lambda_R_norm"] = pi.lambda_R / pi.scale
-    pi["lambda_I_norm"] = pi.lambda_I / pi.scale
-    base_cols = ["mu_norm", "mono_viol_frac", "lambda_R_norm", "supmod_frac_R",
-                 "lambda_I_norm", "supmod_frac_I", "sup_n_axp", "sup_n_cxp", "time_s"]
-    print(pi[[c for c in base_cols if c in pi]].describe().T.to_string())
-    rel_cols = [c for c in pi.columns if "@" in c or c.endswith("star")]
+    pi["mu_norm"] = pi["mu_binary"] / pi["scale"]
+    pi["lambda_R_norm"] = pi["lambda_R"] / pi["scale"]
+    pi["lambda_I_norm"] = pi["lambda_I"] / pi["scale"]
+    base_cols = ["mu_norm", "mono_viol_frac", "lambda_R_norm", "supmod_frac_R", "lambda_I_norm",
+                 "supmod_frac_I", "k_eps", "sup_n_axp", "sup_n_cxp", "time_s"]
+    print(pi[[c for c in base_cols if c in pi.columns]].describe().T.to_string())
+    rel_cols = [c for c in pi.columns if "@" in c or c.endswith(("star", "star_norm"))]
     if rel_cols:
         print()
         print(pi[rel_cols].mean().to_string())
@@ -117,7 +236,7 @@ def main():
     for metric in ["reg_norm", "U_norm"]:
         fig, axes = plt.subplots(2, 2, figsize=(13, 9), sharex=True)
         for ax, (sname, obj) in zip(axes.flat, [("sup", "suff"), ("ins", "suff"), ("sup", "nec"), ("ins", "nec")]):
-            sub = pk[(pk["sem"] == sname) & (pk["obj"] == obj)]
+            sub = sel(pk, sname, obj)
             for mname, grp in sub.groupby("method"):
                 curve = grp.groupby("k")[metric].mean()
                 ax.plot(curve.index, curve.values, marker="o", ms=3, label=mname)
@@ -129,6 +248,16 @@ def main():
         fig.tight_layout()
         fig.savefig(d / f"plot_{metric}_vs_k.png", dpi=130)
         plt.close(fig)
+    fig, ax = plt.subplots(figsize=(6, 4))
+    ax.plot(ksum["k"], ksum["R_opt_norm"], marker="o", label="R*_k / scale")
+    ax.plot(ksum["k"], ksum["overshoot_norm"], marker="s", label="overshoot / scale")
+    ax.plot(ksum["k"], ksum["c_k_norm"], marker="^", label="c_k / scale")
+    ax.set_xlabel("k")
+    ax.grid(alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(d / "plot_semantics_vs_k.png", dpi=130)
+    plt.close(fig)
     print(f"\nĐã ghi summary_*.csv và plot_*.png vào {d}/")
 
 

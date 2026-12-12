@@ -1,5 +1,21 @@
 # certrank_bench: benchmark exact giai đoạn A (§10.2)
 
+## Thay đổi ở v0.2
+
+- **Dùng chung certificate cho suff và nec.** Dựa trên identity $M_{\rm nec}=M_{\rm suff}$. Identity này vẫn được kiểm tra lại trên từng ảnh qua các cột `sup_identity_resid` và `ins_identity_resid`.
+- **Greedy phá tie bằng semantics còn lại** (sup thì phá tie bằng $s$, ins thì bằng $R$). Lý do: $R$ có plateau. Bản cũ vẫn giữ để so sánh, tên là `greedy_idx` (chỉ có trên sup).
+- **C28 thuần deletion**, cột `c28p_m{m}` $=R(A)-\min_{|S|=k}R_m(S)$. Phần lower bound chỉ cần $\sum_{r\le m}\binom nr$ mask.
+- **Đếm query** cho sup/suff, đơn vị là số mask nhị phân phân biệt: `q_RA` (face của $A$), `q_c23o`, `q_c28p_m*`, `q_c28_m*`. Riêng $U$ cần ma trận $e$ đầy đủ, khoảng $2^n-1$ query.
+- **Regime** $k_\epsilon=\min\{k:R_k^*\le\epsilon\}$ (cột `k_eps`). `aggregate.py` có thêm:
+  - bảng regret trong regime $1\le k\le k_\epsilon$ và theo từng $k$;
+  - so sánh paired theo ảnh kèm **bootstrap 95% CI**;
+  - độ rộng bound và chi phí query theo $k$;
+  - bảng $R_k^*$, overshoot, $c_k$ theo $k$;
+  - hình `plot_semantics_vs_k.png`.
+- **Thí nghiệm độ nhạy:** `scripts/run_sensitivity.sh` (τ × baseline) và `scripts/compare_runs.py`.
+
+Kết quả của v0.1 vẫn đọc được bằng `aggregate.py` mới (`k_eps` sẽ được tính lại). Nhưng các cột mới chỉ có khi chạy lại `run_benchmark.py`, mất khoảng 15 s cho 50 ảnh.
+
 Code cho §10 của báo cáo *Certification-Based Feature Ranking*. Gồm ba phần: (0) kiểm chứng độc lập các construction số, (1) thư viện set function trên bảng $2^n$, (2–4) sinh ground truth nhị phân từ classifier thật, chạy benchmark rồi tổng hợp kết quả. Viết bằng Torch.
 
 > **Code chưa được chạy lần nào** (bạn yêu cầu tự chạy). Hãy chạy Bước 0 và Bước 1 trước. Nếu có FAIL hoặc lỗi, gửi lại nguyên output.
@@ -113,6 +129,24 @@ Script in ra:
 6. Theo ảnh: $\mu$, vi phạm monotone/submodular, thống kê relation ▷.
 
 Đầu ra gồm `summary_*.csv`, `plot_reg_norm_vs_k.png`, `plot_U_norm_vs_k.png`.
+
+## Bước 5: thí nghiệm độ nhạy (τ × baseline)
+
+```bash
+IMAGES=data/images LIMIT=50 bash scripts/run_sensitivity.sh
+# hoặc chỉ một phần lưới:
+TAUS="logit margin" BASES="blur gray" bash scripts/run_sensitivity.sh
+```
+
+Mặc định là 3 τ (logit, margin, prob) × 3 baseline (blur, mean, gray) = 9 cấu hình, chung tập ảnh và lưới 3×4. Kết quả nằm trong `runs/sens/results_<tau>_<baseline>/`. Bảng so sánh nằm ở `runs/sens/compare/compare.txt` và các file `compare_*.csv`.
+
+Nếu không có bash (Windows), chạy tay từng cấu hình bằng `build_tables.py`, `run_benchmark.py`, `aggregate.py`, rồi:
+
+```bash
+python scripts/compare_runs.py --runs runs/sens/results_logit_blur runs/sens/results_margin_blur ... --out runs/sens/compare
+```
+
+Khi đọc kết quả `prob`: overshoot bị chặn bởi $1-p(x)$ do saturation. Overshoot nhỏ ở cấu hình này **không** có nghĩa là hiện tượng biến mất.
 
 ## Các file CSV
 

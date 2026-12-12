@@ -4,8 +4,12 @@ Objectives
 ----------
 * suff (sufficiency): chọn tập GIỮ A, |A| = k, minimize L(A).
 * nec  (necessity/deletion): chọn tập XÓA D, |D| = k, maximize L(N∖D)
-        <=> minimize L'(D) := -L(N∖D).  Toàn bộ máy móc (E, U_k, greedy, C1) áp lên L'.
-  (Certificate U_k đúng cho mọi set function nên áp được cho L'.)
+        <=> minimize L'(D) := -L(N∖D).
+
+Identity (dùng để tiết kiệm tính toán, và được kiểm tra lại trên từng ảnh):
+    M'[i,j] = max_{T ⊆ N∖{i,j}} [L'(T+i) - L'(T+j)] = M[i,j]
+(đổi biến T' = N∖(T ∪ {i,j})). Vậy e, ▷, ranking C1 và U(A) giống hệt nhau cho suff và nec;
+U_k(π) bound đồng thời Reg_suff(A_k) và Reg_nec(A_k).
 
 Mọi ngưỡng (ε, η, κ, tol) tính tương đối theo scale = R(∅) = b - min_S g(S).
 """
@@ -21,22 +25,23 @@ import torch
 from . import rankers as rk
 from .certificates import CertificateComputer, bottleneck, optimal_W_dp, safest_first
 from .setfn import (all_masks, banzhaf, best_by_size, count_order_violations,
-                    deletion_witness_lower, exchange_matrix, full_mask, game_from_loss,
+                    deletion_witness_Rm, exchange_matrix, full_mask, game_from_loss,
                     is_acyclic, monotonicity_violations, popcount_table, redundancy_degree,
                     second_differences, semantics_from_g, shapley, strict_relation)
 
 SEMS = ("sup", "ins")
 OBJS = ("suff", "nec")
+OTHER = {"sup": "ins", "ins": "sup"}
 
 
 @dataclass
 class BenchConfig:
-    eps_frac: float = 0.1                    # ε = eps_frac * scale  (AXp/CXp, r_ε)
+    eps_frac: float = 0.1                      # ε = eps_frac * scale  (AXp/CXp, r_ε, k_ε)
     eta_fracs: tuple = (0.0, 0.01, 0.05, 0.1)  # η = κ = f * scale
-    c28_ms: tuple = (1, 2, 3)                # bậc deletion witness cho C28
+    c28_ms: tuple = (1, 2, 3)                  # bậc deletion witness cho C28
     seed: int = 0
-    dp_max_n: int = 10                       # subset DP cho W* chỉ khi n <= giá trị này
-    tol_rel: float = 1e-6                    # tol = tol_rel * scale
+    dp_max_n: int = 10                         # subset DP cho W* chỉ khi n <= giá trị này
+    tol_rel: float = 1e-6                      # tol = tol_rel * scale
 
 
 def _ranking_str(perm) -> str:
@@ -53,7 +58,7 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
     tol = cfg.tol_rel * scale
     eps = cfg.eps_frac * scale
 
-    img = {"image": image_id, "n": n, "b": sem.b, "scale": scale, "eps": eps}
+    img = {"image": image_id, "n": n, "b": sem.b, "scale": scale, "eps": eps, "q_full": 1 << n}
     if meta:
         img.update(meta)
 
@@ -71,38 +76,47 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
         hk = sem.h[pc == k]
         h_min, h_max = float(hk.min()), float(hk.max())
         h_SI = float(sem.h[bestS["arg"][k]])
-        c_k = float(bestR["opt"][k]) - float(bestS["opt"][k])
+        R_opt, s_opt = float(bestR["opt"][k]), float(bestS["opt"][k])
+        c_k = R_opt - s_opt
         rows_img_k.append(dict(
-            image=image_id, n=n, scale=scale, k=k,
-            R_opt=float(bestR["opt"][k]), s_opt=float(bestS["opt"][k]),
+            image=image_id, n=n, scale=scale, k=k, R_opt=R_opt, s_opt=s_opt,
+            R_opt_norm=R_opt / scale, s_opt_neg=bool(s_opt < -tol),
+            overshoot_norm=max(-s_opt, 0.0) / scale,
             c_k=c_k, h_min=h_min, h_max=h_max, omega_k=h_max - h_min, h_at_SI=h_SI,
             c_k_in_range=bool(h_min - tol <= c_k <= h_SI + tol),
             nopt_R=bestR["nopt"][k], nopt_s=bestS["nopt"][k],
             same_opt_set=bool(bestR["arg"][k] == bestS["arg"][k]),
         ))
     img["omega_max"] = max(r["omega_k"] for r in rows_img_k)
+    img["k_eps"] = next(k for k in range(n + 1) if float(bestR["opt"][k]) <= eps + tol)
 
     # ------------------------------------------------------------------- contexts
-    ctx = {}
+    ctx, cert_rank = {}, {}
     for sname in SEMS:
         L = sem.loss(sname)
-        for obj in OBJS:
-            Lobj = L if obj == "suff" else -L[idx ^ full]
-            M = exchange_matrix(Lobj, n)
-            E = M.clamp(min=0.0).numpy()
-            ctx[(sname, obj)] = dict(L=L, Lobj=Lobj, M=M, E=E,
-                                     best=best_by_size(Lobj, n, tol=tol),
-                                     cert=CertificateComputer(E))
-
-    for (sname, obj), c in ctx.items():
-        tag = f"{sname}_{obj}"
-        img[f"{tag}_Bstar"] = bottleneck(c["E"], safest_first(c["E"]))
+        Lnec = -L[idx ^ full]
+        M = exchange_matrix(L, n)
+        img[f"{sname}_identity_resid"] = float((exchange_matrix(Lnec, n) - M).abs().max())
+        E = M.clamp(min=0.0).numpy()
+        cert = CertificateComputer(E)        # dùng chung cho suff và nec (identity ở trên)
+        cert_rank[sname] = safest_first(E)
+        for obj, Lobj in (("suff", L), ("nec", Lnec)):
+            ctx[(sname, obj)] = dict(L=L, Lobj=Lobj, M=M, E=E, cert=cert,
+                                     best=best_by_size(Lobj, n, tol=tol))
+        img[f"{sname}_Bstar_norm"] = bottleneck(E, cert_rank[sname]) / scale
         for f in cfg.eta_fracs:
             eta = f * scale
-            S = strict_relation(c["M"], eta, eta)
-            img[f"{tag}_strict@{f}"] = int(S.sum())
-            img[f"{tag}_acyclic@{f}"] = bool(is_acyclic(S))
-            img[f"{tag}_weak@{f}"] = int((c["M"].clamp(min=0.0) <= eta + tol).sum()) - n
+            S = strict_relation(M, eta, eta)
+            img[f"{sname}_strict@{f}"] = int(S.sum())
+            img[f"{sname}_acyclic@{f}"] = bool(is_acyclic(S))
+            img[f"{sname}_weak@{f}"] = int((M.clamp(min=0.0) <= eta + tol).sum()) - n
+
+    dp_rank = {}
+    if n <= cfg.dp_max_n:
+        for sname in SEMS:
+            Wstar, pW = optimal_W_dp(ctx[(sname, "suff")]["cert"], n)
+            dp_rank[sname] = pW
+            img[f"{sname}_Wstar_norm"] = Wstar / scale
 
     # ------------------------------------------------------------- shared rankings
     shared = {}
@@ -124,32 +138,40 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
     lime_rank = rk.rank_by_score(rk.lime_scores(sem.g, n))
     rand_rank = rk.random_rank(n, cfg.seed + zlib.crc32(str(image_id).encode()))
 
-    # C28 lower bounds B_k(m) (supremum semantics)
-    c28_Bk = {}
+    # ------------------------------------------------- C28 lower bounds + query tables
+    c28_Bk, c28p_Bk = {}, {}
     for m in cfg.c28_ms:
         if m > n:
             continue
-        low = deletion_witness_lower(sem.R, sem.s, n, m)
-        c28_Bk[m] = [float(low[pc == k].min()) for k in range(n + 1)]
+        Rm = deletion_witness_Rm(sem.R, n, m)
+        low = torch.maximum(Rm, sem.s.clamp(min=0.0))
+        c28_Bk[m] = [float(low[pc == k].min()) for k in range(n + 1)]   # C28 (có [s]_+)
+        c28p_Bk[m] = [float(Rm[pc == k].min()) for k in range(n + 1)]   # C28 thuần deletion
+    aux = dict(
+        sem=sem, ctx=ctx, n=n, scale=scale, eps=eps, tol=tol, image_id=image_id,
+        eta_fracs=cfg.eta_fracs, maxh=img["mu_binary"], c28_Bk=c28_Bk, c28p_Bk=c28p_Bk,
+        idx=idx, full=full,
+        dels={m: pc >= n - m for m in c28_Bk},          # {N∖D : |D| <= m}
+        ksets={k: pc == k for k in range(n + 1)},
+    )
 
     # ---------------------------------------------------------------- evaluation
     rows_k, rows_rank = [], []
     for (sname, obj), c in ctx.items():
-        methods = {"greedy": rk.greedy_forward(c["Lobj"], n), "cert": safest_first(c["E"])}
+        tb = ctx[(OTHER[sname], obj)]["Lobj"]   # tie-break bằng semantics còn lại
+        methods = {"greedy": rk.greedy_forward(c["Lobj"], n, tiebreak=tb), "cert": cert_rank[sname]}
         methods.update(shared[sname])
         methods["lime"] = lime_rank
         methods["random"] = rand_rank
-        if sname == "sup":  # ranking tính trên insertion, đánh giá trên supremum
+        if sname == "sup":
+            methods["greedy_idx"] = rk.greedy_forward(c["Lobj"], n)   # bản cũ: tie -> index
             o = ctx[("ins", obj)]
-            methods["greedy@ins"] = rk.greedy_forward(o["Lobj"], n)
-            methods["cert@ins"] = safest_first(o["E"])
-        if n <= cfg.dp_max_n:
-            Wstar, pW = optimal_W_dp(c["cert"], n)
-            methods["dpW"] = pW
-            img[f"{sname}_{obj}_Wstar"] = Wstar
+            methods["greedy@ins"] = rk.greedy_forward(o["Lobj"], n, tiebreak=c["Lobj"])
+            methods["cert@ins"] = cert_rank["ins"]
+        if sname in dp_rank:
+            methods["dpW"] = dp_rank[sname]
         for mname, perm in methods.items():
-            r_k, r_rank = _evaluate(perm, sname, obj, mname, c, ctx, sem, n, scale, eps, tol,
-                                    c28_Bk, img["mu_binary"], image_id, cfg.eta_fracs)
+            r_k, r_rank = _evaluate(perm, sname, obj, mname, c, aux)
             rows_k.extend(r_k)
             rows_rank.append(r_rank)
 
@@ -157,9 +179,9 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
     return img, rows_img_k, rows_k, rows_rank
 
 
-def _evaluate(perm, sname, obj, mname, c, ctx, sem, n, scale, eps, tol, c28_Bk, maxh,
-              image_id, eta_fracs):
-    full = full_mask(n)
+def _evaluate(perm, sname, obj, mname, c, aux):
+    sem, ctx, n, scale = aux["sem"], aux["ctx"], aux["n"], aux["scale"]
+    tol, eps, image_id, full, idx = aux["tol"], aux["eps"], aux["image_id"], aux["full"], aux["idx"]
     Lobj, best, cert = c["Lobj"], c["best"], c["cert"]
     rows, Us, regs = [], [], []
     A = 0
@@ -193,8 +215,19 @@ def _evaluate(perm, sname, obj, mname, c, ctx, sem, n, scale, eps, tol, c28_Bk, 
                 c23_oracle=RA - max(0.0, s_opt),                    # C23, M̄ = max g chính xác
                 r_eps=redundancy_degree(sem.R, n, A, eps),
             )
-            for m, Bk in c28_Bk.items():
+            for m, Bk in aux["c28_Bk"].items():
                 row[f"c28_m{m}"] = RA - Bk[k]                       # C28 với Ū_A = R(A)
+            for m, Bk in aux["c28p_Bk"].items():
+                row[f"c28p_m{m}"] = RA - Bk[k]                      # C28 thuần deletion
+            # số point query (mask nhị phân phân biệt) để tính từng certificate tại budget k
+            supA = (idx & A) == A                                   # face của A: 2^{n-k} mask
+            ks = aux["ksets"][k]
+            row["q_RA"] = int(supA.sum())
+            row["q_c23o"] = int((supA | ks).sum())
+            for m, dm in aux["dels"].items():
+                u = supA | dm
+                row[f"q_c28p_m{m}"] = int(u.sum())
+                row[f"q_c28_m{m}"] = int((u | ks).sum())
         elif sname == "sup" and obj == "nec":
             ci = ctx[("ins", "nec")]
             K = A ^ full
@@ -204,7 +237,7 @@ def _evaluate(perm, sname, obj, mname, c, ctx, sem, n, scale, eps, tol, c28_Bk, 
             row.update(
                 h_kept=hK, reg_ins=reg_ins, c_del=c_del,
                 c25a_resid=reg - (reg_ins + c_del - hK),            # C25 identity (≈ 0)
-                c25=reg_ins + maxh - hK,                            # C25 bound
+                c25=reg_ins + aux["maxh"] - hK,                     # C25 bound
             )
         rows.append(row)
         Us.append(U)
@@ -217,7 +250,7 @@ def _evaluate(perm, sname, obj, mname, c, ctx, sem, n, scale, eps, tol, c28_Bk, 
                    n_opt_k=int(sum(r <= tol for r in regs)))
     summary["B_norm"] = summary["B"] / scale
     summary["W_norm"] = summary["W"] / scale
-    for f in eta_fracs:
+    for f in aux["eta_fracs"]:
         S = strict_relation(c["M"], f * scale, f * scale)
         summary[f"strict_viol@{f}"] = count_order_violations(S, perm)
     return rows, summary

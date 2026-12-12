@@ -217,6 +217,38 @@ def test_lime_recovers_additive_game():
     assert torch.allclose(coef, w, atol=1e-5)
 
 
+def test_suff_nec_exchange_identity():
+    """M của L'(D) = -L(N∖D) trùng với M của L, với mọi set function."""
+    from certrank.setfn import all_masks
+    n = 6
+    for seed in range(3):
+        L = rand_table(n, 100 + seed)
+        Lp = -L[all_masks(n) ^ full_mask(n)]
+        assert torch.allclose(exchange_matrix(L, n), exchange_matrix(Lp, n))
+
+
+def test_greedy_tiebreak():
+    n = 3
+    L = torch.zeros(1 << n, dtype=DTYPE)          # mọi tập tie theo L
+    tb = torch.zeros(1 << n, dtype=DTYPE)
+    tb[1 << 2] = -1.0                             # tie-break ưu tiên feature 2
+    assert rk.greedy_forward(L, n)[0] == 0        # không tie-break -> index nhỏ
+    assert rk.greedy_forward(L, n, tiebreak=tb)[0] == 2
+
+
+def test_c28_pure_deletion_bruteforce():
+    from certrank.setfn import deletion_witness_Rm
+    n = 5
+    sem = semantics_from_g(rand_table(n, 110), n)
+    full = full_mask(n)
+    for m in (1, 2):
+        Rm = deletion_witness_Rm(sem.R, n, m)
+        for S in range(1 << n):
+            exp = max(float(sem.R[full ^ D]) for D in range(1 << n)
+                      if D & S == 0 and bin(D).count("1") <= m)
+            assert abs(float(Rm[S]) - exp) < 1e-12
+
+
 def test_metrics_end_to_end_small():
     from certrank.metrics import BenchConfig, analyze
     n = 6
@@ -227,10 +259,19 @@ def test_metrics_end_to_end_small():
     for r in rows_k:
         if r["sem"] == "sup" and r["obj"] == "suff":
             assert abs(r["c22a_resid"]) < 1e-9
-            for key in ("c22", "c23_cert", "c23_oracle", "c28_m1", "c28_m2", "c28_m3"):
+            for key in ("c22", "c23_cert", "c23_oracle", "c28_m1", "c28_m2", "c28_m3",
+                        "c28p_m1", "c28p_m2", "c28p_m3"):
                 assert r[key] >= r["reg"] - tol, key
+            assert r["c28p_m3"] >= r["c28_m3"] - tol          # bỏ [s]_+ thì không chặt hơn
+            assert r["q_RA"] == 2 ** (n - r["k"])
+            assert r["q_c28p_m1"] <= r["q_c28_m1"]
         if r["sem"] == "sup" and r["obj"] == "nec":
             assert abs(r["c25a_resid"]) < 1e-9
             assert r["c25"] >= r["reg"] - tol
     assert all(r["c_k_in_range"] for r in rik)
     assert math.isfinite(img["mu_binary"])
+    assert img["sup_identity_resid"] < 1e-12 and img["ins_identity_resid"] < 1e-12
+    assert 1 <= img["k_eps"] <= n
+    # suff và nec dùng cùng certificate -> U giống nhau cho cùng ranking
+    u = {(r["obj"], r["k"]): r["U"] for r in rows_k if r["sem"] == "sup" and r["method"] == "cert"}
+    assert all(abs(u[("suff", k)] - u[("nec", k)]) < 1e-12 for k in range(n + 1))

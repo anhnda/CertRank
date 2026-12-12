@@ -15,17 +15,25 @@ def rank_by_score(score) -> list:
     return sorted(range(len(s)), key=lambda i: (-s[i], i))
 
 
-def greedy_forward(Lobj: torch.Tensor, n: int, tol: float = 1e-12) -> list:
-    """Forward selection: mỗi bước thêm t làm Lobj(A+t) nhỏ nhất (tie -> index nhỏ)."""
+def greedy_forward(Lobj: torch.Tensor, n: int, tol: float = 1e-12, tiebreak: torch.Tensor | None = None) -> list:
+    """Forward selection: mỗi bước thêm t làm Lobj(A+t) nhỏ nhất.
+
+    Tie (|Δ| <= tol): nếu có `tiebreak` thì chọn t làm tiebreak(A+t) nhỏ nhất, sau đó index nhỏ.
+    Cần thiết cho supremum semantics: R có plateau (mọi S ⊆ argmin g có R(S) = R(∅)).
+    """
     A, order = 0, []
     for _ in range(n):
-        best_t, best_val = None, None
+        best_t, best_val, best_tb = None, None, None
         for t in range(n):
             if (A >> t) & 1:
                 continue
-            val = float(Lobj[A | (1 << t)])
+            S = A | (1 << t)
+            val = float(Lobj[S])
+            tb = float(tiebreak[S]) if tiebreak is not None else 0.0
             if best_val is None or val < best_val - tol:
-                best_t, best_val = t, val
+                best_t, best_val, best_tb = t, val, tb
+            elif abs(val - best_val) <= tol and tiebreak is not None and tb < best_tb - tol:
+                best_t, best_val, best_tb = t, val, tb
         order.append(best_t)
         A |= 1 << best_t
     return order
