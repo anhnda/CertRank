@@ -35,14 +35,20 @@ def main():
 
     # ------------------------------------------------------------------ sanity
     section("SANITY (mọi số dưới đây phải = 0, hoặc ≈ 0 với residual)")
-    print("U_k < Reg_k (vi phạm certificate):", int((~pk.cert_ok.astype(bool)).sum()))
-    ss = pk[(pk.sem == "sup") & (pk.obj == "suff")]
+    # LƯU Ý: không dùng pk.sem (trùng với method DataFrame.sem) -> luôn dùng pk["sem"]
+    print("U_k < Reg_k (vi phạm certificate):", int((~pk["cert_ok"].astype(bool)).sum()))
+    ss = pk[(pk["sem"] == "sup") & (pk["obj"] == "suff")]
+    if ss.empty:
+        raise SystemExit("LỖI: không có dòng sup/suff trong per_k.csv — sanity check sẽ vô nghĩa")
     for col in ["c22", "c23_cert", "c23_oracle"] + sorted(c for c in pk.columns if c.startswith("c28_m")):
         if col in ss:
             print(f"{col} < reg:", int((ss[col] < ss.reg - tol).sum()))
     if "c22a_resid" in ss:
         print("max |C22-A residual|:", float(ss.c22a_resid.abs().max()))
-    sn = pk[(pk.sem == "sup") & (pk.obj == "nec")]
+    sn = pk[(pk["sem"] == "sup") & (pk["obj"] == "nec")]
+    if sn.empty:
+        raise SystemExit("LỖI: không có dòng sup/nec trong per_k.csv")
+    print(f"(số dòng kiểm tra: sup/suff = {len(ss)}, sup/nec = {len(sn)})")
     if "c25" in sn:
         print("c25 < reg:", int((sn.c25 < sn.reg - tol).sum()),
               "| max |C25 identity residual|:", float(sn.c25a_resid.abs().max()))
@@ -111,7 +117,7 @@ def main():
     for metric in ["reg_norm", "U_norm"]:
         fig, axes = plt.subplots(2, 2, figsize=(13, 9), sharex=True)
         for ax, (sname, obj) in zip(axes.flat, [("sup", "suff"), ("ins", "suff"), ("sup", "nec"), ("ins", "nec")]):
-            sub = pk[(pk.sem == sname) & (pk.obj == obj)]
+            sub = pk[(pk["sem"] == sname) & (pk["obj"] == obj)]
             for mname, grp in sub.groupby("method"):
                 curve = grp.groupby("k")[metric].mean()
                 ax.plot(curve.index, curve.values, marker="o", ms=3, label=mname)
