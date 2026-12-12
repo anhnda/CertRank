@@ -275,9 +275,18 @@ def test_metrics_end_to_end_small():
                 assert r["q_select"] == 1 + sum(n - j for j in range(r["k"]))
             if r["method"] == "greedy" and r["k"] >= 1:
                 assert r["q_select"] == 2 ** n - 1            # supremum: mọi superset của các singleton
+            if r["method"] in ("hs3", "hsg3"):
+                # cần ít nhất mọi deletion witness {N∖D : |D| <= 3}
+                assert r["q_select"] >= sum(math.comb(n, j) for j in range(4))
         if r["sem"] == "sup" and r["obj"] == "nec":
             assert abs(r["c25a_resid"]) < 1e-9
             assert r["c25"] >= r["reg"] - tol
+    # hs{m}: A_k = argmin R_m nên c28p_m của chính A_k = R(A_k) - R_m(A_k) >= Reg
+    hs_rows = [r for r in rows_k if r["sem"] == "sup" and r["obj"] == "suff" and r["method"] == "hs3"]
+    assert len(hs_rows) == n + 1
+    assert all(r["c28p_m3"] >= r["reg"] - tol for r in hs_rows)
+    hsg = [r for r in rows_rank if r["sem"] == "sup" and r["obj"] == "suff" and r["method"] == "hsg3"][0]
+    assert sorted(int(x) for x in hsg["ranking"].split("-")) == list(range(n))
     assert all(r["c_k_in_range"] for r in rik)
     assert math.isfinite(img["mu_binary"])
     assert img["sup_identity_resid"] < 1e-12 and img["ins_identity_resid"] < 1e-12

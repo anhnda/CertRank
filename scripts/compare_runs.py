@@ -134,7 +134,8 @@ def main():
         pcols = sorted(c for c in ss.columns if c.startswith("q_pipe_c28p_m"))
         if pcols:
             mmax = max(int(c.rsplit("m", 1)[1]) for c in pcols)
-            for m in ("greedy@ins", "greedy"):
+            hs_methods = sorted(x for x in ss["method"].unique() if str(x).startswith("hs"))
+            for m in ["greedy@ins"] + hs_methods + ["greedy"]:
                 r = ss[ss["method"] == m]
                 if r.empty:
                     continue

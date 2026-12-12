@@ -73,6 +73,27 @@ def _ranking_str(perm) -> str:
     return "-".join(str(int(p)) for p in perm)
 
 
+def _hs_selection(sem, Rm, n, m, idx, pc, full, tol):
+    """Chọn theo deletion witness: A_k = argmin_{|S|=k} R_m(S) (hitting set offline, không lồng nhau).
+
+    Tie trong R_m phá bằng s(S); chi phí = mask của các witness {N∖D : |D|<=m} + g trên các tập tie + g(N).
+    Trả về (sets[k], sel_tables[k]).
+    """
+    dels = pc >= n - m
+    sets, tabs = [], []
+    for k in range(n + 1):
+        ids = idx[pc == k]
+        vals = Rm[ids]
+        tied = ids[vals <= float(vals.min()) + tol]
+        A = int(tied[int(torch.argmin(sem.s[tied]))])
+        sets.append(A)
+        t = dels.clone()
+        t[tied] = True
+        t[full] = True
+        tabs.append(t)
+    return sets, tabs
+
+
 def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict | None = None):
     t0 = time.time()
     sem = semantics_from_g(g, n)
@@ -164,11 +185,12 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
     rand_rank = rk.random_rank(n, cfg.seed + zlib.crc32(str(image_id).encode()))
 
     # ------------------------------------------------- C28 lower bounds + query tables
-    c28_Bk, c28p_Bk = {}, {}
+    c28_Bk, c28p_Bk, Rm_by_m = {}, {}, {}
     for m in cfg.c28_ms:
         if m > n:
             continue
         Rm = deletion_witness_Rm(sem.R, n, m)
+        Rm_by_m[m] = Rm
         low = torch.maximum(Rm, sem.s.clamp(min=0.0))
         c28_Bk[m] = [float(low[pc == k].min()) for k in range(n + 1)]   # C28 (có [s]_+)
         c28p_Bk[m] = [float(Rm[pc == k].min()) for k in range(n + 1)]   # C28 thuần deletion
@@ -201,6 +223,15 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
             aux["sel"]["greedy"] = _selection_tables(methods["greedy"], n, "sup", idx, full)
             aux["sel"]["greedy_idx"] = _selection_tables(methods["greedy_idx"], n, "sup", idx, full)
             aux["sel"]["greedy@ins"] = _selection_tables(methods["greedy@ins"], n, "ins", idx, full)
+            # chọn bằng deletion witness (chỉ cần R(N∖D), |D| <= m, cộng g để phá tie)
+            for m, Rm in Rm_by_m.items():
+                sets, tabs = _hs_selection(sem, Rm, n, m, idx, pc, full, tol)
+                methods[f"hs{m}"] = {"sets": sets}
+                aux["sel"][f"hs{m}"] = tabs
+                perm = rk.greedy_forward(Rm, n, tol=tol, tiebreak=sem.s)
+                methods[f"hsg{m}"] = perm
+                dels_m = pc >= n - m
+                aux["sel"][f"hsg{m}"] = [t | dels_m for t in _selection_tables(perm, n, "ins", idx, full)]
         for mname, perm in methods.items():
             r_k, r_rank = _evaluate(perm, sname, obj, mname, c, aux)
             rows_k.extend(r_k)
@@ -214,10 +245,13 @@ def _evaluate(perm, sname, obj, mname, c, aux):
     sem, ctx, n, scale = aux["sem"], aux["ctx"], aux["n"], aux["scale"]
     tol, eps, image_id, full, idx = aux["tol"], aux["eps"], aux["image_id"], aux["full"], aux["idx"]
     Lobj, best, cert = c["Lobj"], c["best"], c["cert"]
+    set_valued = isinstance(perm, dict)          # method cho tập riêng từng k (không lồng nhau)
     rows, Us, regs = [], [], []
     A = 0
     for k in range(n + 1):
-        if k > 0:
+        if set_valued:
+            A = int(perm["sets"][k])
+        elif k > 0:
             A |= 1 << int(perm[k - 1])
         loss = float(Lobj[A])
         opt = float(best["opt"][k])
@@ -294,14 +328,18 @@ def _evaluate(perm, sname, obj, mname, c, aux):
         Us.append(U)
         regs.append(reg)
 
+    nan = float("nan")
     summary = dict(image=image_id, n=n, scale=scale, sem=sname, obj=obj, method=mname,
-                   ranking=_ranking_str(perm),
-                   B=bottleneck(c["E"], perm), W=max(Us),
+                   ranking="per-k" if set_valued else _ranking_str(perm),
+                   B=nan if set_valued else bottleneck(c["E"], perm), W=max(Us),
                    max_reg=max(regs), mean_reg_norm=float(np.mean(regs)) / scale,
                    n_opt_k=int(sum(r <= tol for r in regs)))
     summary["B_norm"] = summary["B"] / scale
     summary["W_norm"] = summary["W"] / scale
     for f in aux["eta_fracs"]:
-        S = strict_relation(c["M"], f * scale, f * scale)
-        summary[f"strict_viol@{f}"] = count_order_violations(S, perm)
+        if set_valued:
+            summary[f"strict_viol@{f}"] = nan
+        else:
+            S = strict_relation(c["M"], f * scale, f * scale)
+            summary[f"strict_viol@{f}"] = count_order_violations(S, perm)
     return rows, summary

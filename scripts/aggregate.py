@@ -205,7 +205,8 @@ def main():
               "(chưa gồm chi phí chọn tập); avail@qB = tỉ lệ dòng có ít nhất một certificate trong ngân sách")
         bcols = sorted(c for c in ss_all.columns if c.startswith("cert_best@q"))
         best_pieces = []
-        for m in ["greedy", "greedy@ins", "shapley", "cert", "lime"]:
+        hs_methods = sorted(x for x in ss_all["method"].unique() if str(x).startswith("hs"))
+        for m in ["greedy", "greedy@ins"] + hs_methods + ["shapley", "cert", "lime"]:
             sub = sel(ss_all, method=m).copy()
             if sub.empty:
                 continue
@@ -229,11 +230,13 @@ def main():
     pipe_cols = sorted(c for c in ss_all.columns if c.startswith("q_pipe_c28p_m"))
     if pipe_cols and "q_select" in ss_all.columns:
         mmax = max(int(c.rsplit("m", 1)[1]) for c in pipe_cols)
-        section(f"PIPELINE: chọn bằng greedy (ins hoặc sup), certify Reg_R bằng C28 thuần (m={mmax})")
+        section(f"PIPELINE: chọn tập, rồi certify Reg_R bằng C28 thuần (m={mmax})")
         print("bound_n = upper bound đã certify cho Reg_R(A) (= c28p, chuẩn hóa); "
-              "q_select = mask cần để CHỌN; q_pipe = chọn + certify (hợp, không đếm trùng)")
+              "q_select = mask cần để CHỌN; q_pipe = chọn + certify (hợp, không đếm trùng)\n"
+              "hs{m} = argmin_{|S|=k} R_m(S) (không lồng nhau); hsg{m} = greedy trên R_m (lồng nhau)")
         pipe_pieces = []
-        for m in ["greedy@ins", "greedy"]:
+        hs_methods = sorted(x for x in ss_all["method"].unique() if str(x).startswith("hs"))
+        for m in ["greedy@ins"] + hs_methods + ["greedy"]:
             sub = sel(ss_all, method=m).copy()
             if sub.empty:
                 continue

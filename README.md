@@ -1,5 +1,14 @@
 # certrank_bench: benchmark exact giai đoạn A (§10.2)
 
+## Thay đổi ở v0.4
+
+Thêm hai method chọn tập bằng deletion witness. Chỉ có trong context sup/suff, với mỗi $m$ trong `--c28-m`:
+- **`hs{m}`**: $A_k=\arg\min_{|S|=k}R_m(S)$, tức hitting set offline, tie phá bằng $s$. Đây là tập riêng cho từng $k$, **không lồng nhau**, nên các cột $B$ và vi phạm ▷ để NaN. Certificate của chính tập này là $R(A_k)-R_m(A_k)$.
+- **`hsg{m}`**: greedy trên $R_m$, tie phá bằng $s$. Bản này cho ra ranking lồng nhau.
+- Chi phí chọn (`q_select`): $\sum_{r\le m}\binom nr$ witness, cộng với các mask $g$ cần để phá tie.
+- Hai method này tự xuất hiện trong mọi bảng, so sánh paired, mục CERTIFICATE TỐT NHẤT, mục PIPELINE và trong `compare_runs.py`.
+- Đây là đối ngẫu AXp/CXp (C27) dùng làm thuật toán chọn, đã biết trong formal XAI. Mục đích ở đây là đo đánh đổi giữa chi phí và regret, không phải đóng góp mới.
+
 ## Thay đổi ở v0.3
 
 - **Certificate tốt nhất** (sup/suff): `cert_best` $=\min\{U,\ \text{C23}_{\rm cert},\ \text{C23}_{\rm oracle},\ \text{C28}_m,\ \text{C28p}_m\}$. Min của các upper bound hợp lệ vẫn là upper bound hợp lệ. Đi kèm:
