@@ -199,6 +199,60 @@ def main():
         print(tab.to_string())
         tab.to_csv(d / "summary_bounds_by_k_greedy.csv")
 
+    if "cert_best" in ss_all.columns:
+        section("CERTIFICATE TỐT NHẤT = min{U, C23, C28, C28p} theo k (sup/suff, chuẩn hóa theo scale)")
+        print("cert_best = upper bound đã certify cho Reg_R(A); @qB = chỉ dùng certificate có chi phí <= B·2^n "
+              "(chưa gồm chi phí chọn tập); avail@qB = tỉ lệ dòng có ít nhất một certificate trong ngân sách")
+        bcols = sorted(c for c in ss_all.columns if c.startswith("cert_best@q"))
+        best_pieces = []
+        for m in ["greedy", "greedy@ins", "shapley", "cert", "lime"]:
+            sub = sel(ss_all, method=m).copy()
+            if sub.empty:
+                continue
+            show = []
+            for c in ["reg", "cert_best"] + bcols:
+                sub[f"{c}_n"] = sub[c] / sub["scale"]
+                show.append(f"{c}_n")
+            for c in bcols:
+                sub[f"avail{c[len('cert_best'):]}"] = sub[c].notna()
+                show.append(f"avail{c[len('cert_best'):]}")
+            sub["cert_best_q_frac"] = sub["cert_best_q"] / (2.0 ** sub["n"])
+            show.append("cert_best_q_frac")
+            tab = sub.groupby("k")[show].mean()
+            print(f"\n-- {m} --")
+            print(tab.to_string())
+            tab.insert(0, "method", m)
+            best_pieces.append(tab.reset_index())
+        if best_pieces:
+            pd.concat(best_pieces).to_csv(d / "summary_cert_best_by_k.csv", index=False)
+
+    pipe_cols = sorted(c for c in ss_all.columns if c.startswith("q_pipe_c28p_m"))
+    if pipe_cols and "q_select" in ss_all.columns:
+        mmax = max(int(c.rsplit("m", 1)[1]) for c in pipe_cols)
+        section(f"PIPELINE: chọn bằng greedy (ins hoặc sup), certify Reg_R bằng C28 thuần (m={mmax})")
+        print("bound_n = upper bound đã certify cho Reg_R(A) (= c28p, chuẩn hóa); "
+              "q_select = mask cần để CHỌN; q_pipe = chọn + certify (hợp, không đếm trùng)")
+        pipe_pieces = []
+        for m in ["greedy@ins", "greedy"]:
+            sub = sel(ss_all, method=m).copy()
+            if sub.empty:
+                continue
+            Q = 2.0 ** sub["n"]
+            sub["reg_n"] = sub["reg"] / sub["scale"]
+            sub["bound_n"] = sub[f"c28p_m{mmax}"] / sub["scale"]
+            sub["q_select_frac"] = sub["q_select"] / Q
+            sub["q_pipe_frac"] = sub[f"q_pipe_c28p_m{mmax}"] / Q
+            tab = sub.groupby("k")[["reg_n", "bound_n", "q_select_frac", "q_pipe_frac"]].mean()
+            reg_mask = (sub["k"] >= 1) & (sub["k"] <= sub["k_eps"])
+            print(f"\n-- {m} --   (regime 1<=k<=k_ε: reg_n={sub.loc[reg_mask, 'reg_n'].mean():.4f}, "
+                  f"bound_n={sub.loc[reg_mask, 'bound_n'].mean():.4f}, "
+                  f"q_pipe_frac={sub.loc[reg_mask, 'q_pipe_frac'].mean():.4f})")
+            print(tab.to_string())
+            tab.insert(0, "method", m)
+            pipe_pieces.append(tab.reset_index())
+        if pipe_pieces:
+            pd.concat(pipe_pieces).to_csv(d / "summary_pipeline_by_k.csv", index=False)
+
     section("SEMANTICS theo k: R*_k, overshoot, c_k, ω_k (chuẩn hóa)")
     pik["c_k_norm"] = pik["c_k"] / pik["scale"]
     pik["omega_norm"] = pik["omega_k"] / pik["scale"]

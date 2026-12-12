@@ -42,6 +42,31 @@ class BenchConfig:
     seed: int = 0
     dp_max_n: int = 10                         # subset DP cho W* chỉ khi n <= giá trị này
     tol_rel: float = 1e-6                      # tol = tol_rel * scale
+    q_budgets: tuple = (0.1, 0.25, 0.5, 1.0)   # ngân sách query (tỉ lệ 2^n) cho "certificate tốt nhất"
+
+
+def _selection_tables(perm, n, kind, idx, full):
+    """Mask nhị phân cần query để greedy chọn k phần tử đầu tiên, với k = 0..n.
+
+    kind = "ins": greedy cần g(S) tại mọi tập nó đánh giá (+ g(N) để có b).
+    kind = "sup": greedy cần R(S) = b - min_{T ⊇ S} g(T), tức g trên MỌI superset của các tập đó.
+    Greedy ở bước j đánh giá mọi A_j + t (t ∉ A_j), nên tập đánh giá suy ra được từ perm.
+    """
+    cur = torch.zeros(1 << n, dtype=torch.bool)
+    cur[full] = True
+    tabs = [cur.clone()]
+    A = 0
+    for k in range(n):
+        for t in range(n):
+            if not (A >> t) & 1:
+                S = A | (1 << t)
+                if kind == "ins":
+                    cur[S] = True
+                else:
+                    cur |= (idx & S) == S
+        A |= 1 << int(perm[k])
+        tabs.append(cur.clone())
+    return tabs
 
 
 def _ranking_str(perm) -> str:
@@ -153,6 +178,7 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
         idx=idx, full=full,
         dels={m: pc >= n - m for m in c28_Bk},          # {N∖D : |D| <= m}
         ksets={k: pc == k for k in range(n + 1)},
+        q_budgets=cfg.q_budgets, sel={},
     )
 
     # ---------------------------------------------------------------- evaluation
@@ -170,6 +196,11 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
             methods["cert@ins"] = cert_rank["ins"]
         if sname in dp_rank:
             methods["dpW"] = dp_rank[sname]
+        aux["sel"] = {}
+        if (sname, obj) == ("sup", "suff"):
+            aux["sel"]["greedy"] = _selection_tables(methods["greedy"], n, "sup", idx, full)
+            aux["sel"]["greedy_idx"] = _selection_tables(methods["greedy_idx"], n, "sup", idx, full)
+            aux["sel"]["greedy@ins"] = _selection_tables(methods["greedy@ins"], n, "ins", idx, full)
         for mname, perm in methods.items():
             r_k, r_rank = _evaluate(perm, sname, obj, mname, c, aux)
             rows_k.extend(r_k)
@@ -228,6 +259,26 @@ def _evaluate(perm, sname, obj, mname, c, aux):
                 u = supA | dm
                 row[f"q_c28p_m{m}"] = int(u.sum())
                 row[f"q_c28_m{m}"] = int((u | ks).sum())
+
+            # chi phí CHỌN tập (chỉ theo dõi cho greedy; method khác cần cả bảng để tính chính xác)
+            sel_tabs = aux["sel"].get(mname)
+            selk = sel_tabs[k] if sel_tabs is not None else torch.ones(1 << n, dtype=torch.bool)
+            row["q_select"] = int(selk.sum())
+            for m, dm in aux["dels"].items():   # pipeline: chọn + certify bằng C28 thuần
+                row[f"q_pipe_c28p_m{m}"] = int((selk | supA | dm).sum())
+
+            # certificate tốt nhất = min các upper bound hợp lệ, kèm chi phí (chưa gồm chi phí chọn)
+            Q = 1 << n
+            cands = [(U, Q), (row["c23_cert"], Q), (row["c23_oracle"], row["q_c23o"])]
+            for m in aux["dels"]:
+                cands.append((row[f"c28_m{m}"], row[f"q_c28_m{m}"]))
+                cands.append((row[f"c28p_m{m}"], row[f"q_c28p_m{m}"]))
+            best_v, best_q = min(cands, key=lambda c: (c[0], c[1]))
+            row["cert_best"] = best_v
+            row["cert_best_q"] = best_q
+            for bfrac in aux["q_budgets"]:
+                ok = [v for v, q in cands if q <= bfrac * Q]
+                row[f"cert_best@q{bfrac}"] = min(ok) if ok else float("nan")
         elif sname == "sup" and obj == "nec":
             ci = ctx[("ins", "nec")]
             K = A ^ full

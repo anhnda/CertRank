@@ -265,6 +265,16 @@ def test_metrics_end_to_end_small():
             assert r["c28p_m3"] >= r["c28_m3"] - tol          # bỏ [s]_+ thì không chặt hơn
             assert r["q_RA"] == 2 ** (n - r["k"])
             assert r["q_c28p_m1"] <= r["q_c28_m1"]
+            # certificate tốt nhất: hợp lệ và không lỏng hơn U
+            assert r["reg"] - tol <= r["cert_best"] <= r["U"] + tol
+            assert r["cert_best@q1.0"] == r["cert_best"]
+            assert r["q_select"] <= 2 ** n
+            assert r["q_pipe_c28p_m3"] >= max(r["q_select"], r["q_c28p_m3"])
+            if r["method"] == "greedy@ins" and r["k"] < n:
+                # greedy trên insertion: 1 + Σ_{j<k} (n - j) mask phân biệt (gồm N)
+                assert r["q_select"] == 1 + sum(n - j for j in range(r["k"]))
+            if r["method"] == "greedy" and r["k"] >= 1:
+                assert r["q_select"] == 2 ** n - 1            # supremum: mọi superset của các singleton
         if r["sem"] == "sup" and r["obj"] == "nec":
             assert abs(r["c25a_resid"]) < 1e-9
             assert r["c25"] >= r["reg"] - tol

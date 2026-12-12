@@ -44,12 +44,13 @@ def main():
     ap.add_argument("--dp-max-n", type=int, default=10)
     ap.add_argument("--tol-rel", type=float, default=1e-6)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--q-budgets", default="0.1,0.25,0.5,1.0", help="ngân sách query (tỉ lệ 2^n)")
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
 
     cfg = BenchConfig(eps_frac=args.eps_frac, eta_fracs=_floats(args.eta_fracs),
                       c28_ms=_ints(args.c28_m), seed=args.seed, dp_max_n=args.dp_max_n,
-                      tol_rel=args.tol_rel)
+                      tol_rel=args.tol_rel, q_budgets=_floats(args.q_budgets))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     files = sorted(Path(args.tables).glob("*.pt"))

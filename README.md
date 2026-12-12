@@ -1,5 +1,19 @@
 # certrank_bench: benchmark exact giai đoạn A (§10.2)
 
+## Thay đổi ở v0.3
+
+- **Certificate tốt nhất** (sup/suff): `cert_best` $=\min\{U,\ \text{C23}_{\rm cert},\ \text{C23}_{\rm oracle},\ \text{C28}_m,\ \text{C28p}_m\}$. Min của các upper bound hợp lệ vẫn là upper bound hợp lệ. Đi kèm:
+  - `cert_best_q`: chi phí của certificate đạt min;
+  - `cert_best@q{B}`: certificate tốt nhất trong số các certificate có chi phí $\le B\cdot2^n$.
+  - Chi phí $U$ và C23-cert tính là $2^n$, vì cần toàn bộ ma trận $e$.
+- **Chi phí chọn tập**, cột `q_select`, chỉ theo dõi cho greedy:
+  - greedy trên insertion (`greedy@ins`) cần $1+\sum_{j<k}(n-j)$ mask;
+  - greedy trên supremum (`greedy`) cần $2^n-1$ mask ngay từ $k=1$, vì $R(\{t\})$ đòi $g$ trên mọi superset.
+  - Các method khác được tính là cần cả bảng.
+- **Pipeline**, cột `q_pipe_c28p_m{m}`: chọn bằng greedy, rồi certify $\mathrm{Reg}_R(A)$ bằng C28 thuần. Chi phí là hợp (không đếm trùng) của các mask dùng để chọn, face của $A$ và các deletion witness.
+- `aggregate.py` có thêm hai mục: CERTIFICATE TỐT NHẤT và PIPELINE.
+- `compare_runs.py` có thêm **so sánh paired gộp qua các cấu hình** (bootstrap phân tầng theo cấu hình), kèm số cấu hình mà khác biệt có ý nghĩa riêng, và bảng pipeline.
+
 ## Thay đổi ở v0.2
 
 - **Dùng chung certificate cho suff và nec.** Dựa trên identity $M_{\rm nec}=M_{\rm suff}$. Identity này vẫn được kiểm tra lại trên từng ảnh qua các cột `sup_identity_resid` và `ins_identity_resid`.
