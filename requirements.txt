@@ -1,0 +1,10 @@
+# Cài torch/torchvision theo CUDA của máy trước (https://pytorch.org), rồi:  pip install -r requirements.txt
+torch>=2.0
+torchvision>=0.15
+numpy
+scipy
+pandas
+scikit-image
+matplotlib
+pillow
+pytest
