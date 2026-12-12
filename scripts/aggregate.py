@@ -256,6 +256,40 @@ def main():
         if pipe_pieces:
             pd.concat(pipe_pieces).to_csv(d / "summary_pipeline_by_k.csv", index=False)
 
+    bnb_path = d / "per_bnb.csv"
+    if bnb_path.exists():
+        pb = pd.read_csv(bnb_path)
+        if "k_eps" in pi.columns:
+            pb = pb.merge(pi[["image", "k_eps"]], on="image", how="left")
+        Qn = 2.0 ** pb["n"]
+        pb["q_base_frac"] = pb["q_base"] / Qn
+        pb["q_final_frac"] = pb["q_final"] / Qn
+        section("BRANCH & BOUND (sup/suff): LB rẻ cho mọi |S|=k, verify face theo LB tăng dần đến khi certify tối ưu")
+        print("bnb{m}: LB = max{R_m, [s]_+} (cần thêm g trên mọi tập cỡ k); bnbp{m}: LB = R_m (chỉ witness)\n"
+              "q_final_frac = chi phí để CERTIFY TỐI ƯU CHÍNH XÁC; opt@qB = tỉ lệ certify được tối ưu trong ngân sách B·2^n;\n"
+              "gap_n@qB = certified gap /scale tại ngân sách B (trung bình trên các dòng có giá trị)")
+        print("SANITY bnb: reg_final > 0:", int((pb["reg_final"] / pb["scale"] > 1e-6).sum()))
+        buds = sorted({c[len("gap@q"):] for c in pb.columns if c.startswith("gap@q")}, key=float)
+        show = ["n_cand", "n_verified", "q_base_frac", "q_final_frac"]
+        for b in buds:
+            pb[f"opt@q{b}"] = (pb[f"gap@q{b}"] / pb["scale"]) <= 1e-6
+            pb[f"gap_n@q{b}"] = pb[f"gap@q{b}"] / pb["scale"]
+            show += [f"opt@q{b}", f"gap_n@q{b}"]
+        bnb_pieces = []
+        for var, grp in pb.groupby("variant"):
+            tab = grp.groupby("k")[show].mean()
+            tab["q_final_frac_median"] = grp.groupby("k")["q_final_frac"].median()
+            msg = ""
+            if "k_eps" in grp.columns:
+                rg = grp[(grp["k"] >= 1) & (grp["k"] <= grp["k_eps"])]
+                msg = (f"   (regime 1<=k<=k_ε: q_final_frac={rg['q_final_frac'].mean():.4f}, "
+                       + ", ".join(f"opt@q{b}={rg[f'opt@q{b}'].mean():.2f}" for b in buds) + ")")
+            print(f"\n-- {var} --{msg}")
+            print(tab.to_string())
+            tab.insert(0, "variant", var)
+            bnb_pieces.append(tab.reset_index())
+        pd.concat(bnb_pieces).to_csv(d / "summary_bnb_by_k.csv", index=False)
+
     section("SEMANTICS theo k: R*_k, overshoot, c_k, ω_k (chuẩn hóa)")
     pik["c_k_norm"] = pik["c_k"] / pik["scale"]
     pik["omega_norm"] = pik["omega_k"] / pik["scale"]

@@ -253,8 +253,18 @@ def test_metrics_end_to_end_small():
     from certrank.metrics import BenchConfig, analyze
     n = 6
     g = rand_table(n, 90)
-    img, rik, rows_k, rows_rank = analyze(g, n, "toy", BenchConfig(dp_max_n=6))
+    img, rik, rows_k, rows_rank, rows_bnb = analyze(g, n, "toy", BenchConfig(dp_max_n=6))
     assert all(r["cert_ok"] for r in rows_k)
+    # branch & bound: chạy hết thì phải ra tối ưu, gap luôn >= regret thật, chi phí <= 2^n
+    assert {r["variant"] for r in rows_bnb} == {"bnb3", "bnbp3"}
+    for r in rows_bnb:
+        assert abs(r["reg_final"]) < 1e-6            # tối ưu (trong tol của điều kiện dừng)
+        assert r["q_base"] <= r["q_final"] <= 2 ** n
+        assert r["gap@q1.0"] <= 1e-6
+        for b in (0.1, 0.25, 0.5, 1.0):
+            gap, reg = r[f"gap@q{b}"], r[f"reg@q{b}"]
+            if not math.isnan(gap):
+                assert -1e-9 <= reg <= gap + 1e-9
     tol = 1e-9
     for r in rows_k:
         if r["sem"] == "sup" and r["obj"] == "suff":

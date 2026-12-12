@@ -148,6 +148,19 @@ def main():
                     rec["cert_best_n"] = (r["cert_best"] / r["scale"]).mean()
                     rec["cert_best_q_frac"] = (r["cert_best_q"] / Q).mean()
                 pipe_rows.append(rec)
+        bnb_path = Path(run) / "per_bnb.csv"
+        if bnb_path.exists():
+            pb = pd.read_csv(bnb_path).merge(pi[["image", "k_eps"]], on="image", how="left")
+            pb = pb[(pb["k"] >= 1) & (pb["k"] <= pb["k_eps"])]
+            for var, grp in pb.groupby("variant"):
+                rec = dict(run=lab, method=var, reg_n=(grp["reg_final"] / grp["scale"]).mean(),
+                           q_pipe_frac=(grp["q_final"] / 2.0 ** grp["n"]).mean(),
+                           q_select_frac=(grp["q_base"] / 2.0 ** grp["n"]).mean(),
+                           c28p_bound_n=0.0)
+                for c in grp.columns:
+                    if c.startswith("gap@q"):
+                        rec[f"opt{c[3:]}"] = ((grp[c] / grp["scale"]) <= 1e-6).mean()
+                pipe_rows.append(rec)
         summary.append(st)
         Rk[lab] = pik.groupby("k")["R_opt_norm"].mean()
         Ok[lab] = pik.groupby("k")["overshoot_norm"].mean()
@@ -175,7 +188,10 @@ def main():
             print(f"\n-- {sem}/{obj} --")
             print(grp.drop(columns=["sem", "obj"]).sort_values(["ref", "pooled_mean"]).to_string(index=False))
     if not PL.empty:
-        print("\n======== PIPELINE (regime, sup/suff): chọn bằng greedy, certify bằng C28 thuần ========")
+        print("\n======== PIPELINE (regime, sup/suff): chọn + certify ========")
+        print("greedy*/hs*: certify bằng C28 thuần (c28p_bound_n = bound đã certify).\n"
+              "bnb*: branch & bound chạy đến khi certify tối ưu chính xác (reg = 0, bound = 0); "
+              "q_select_frac = chi phí LB nền; q_pipe_frac = tổng chi phí; opt@qB = tỉ lệ certify tối ưu trong ngân sách B")
         print(PL.to_string(index=False))
 
     if args.out:

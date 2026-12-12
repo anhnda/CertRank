@@ -15,6 +15,7 @@ Mọi ngưỡng (ε, η, κ, tol) tính tương đối theo scale = R(∅) = b -
 """
 from __future__ import annotations
 
+import math
 import time
 import zlib
 from dataclasses import dataclass
@@ -71,6 +72,53 @@ def _selection_tables(perm, n, kind, idx, full):
 
 def _ranking_str(perm) -> str:
     return "-".join(str(int(p)) for p in perm)
+
+
+def _bnb_rows(sem, LB, dels, use_ksets, n, idx, pc, full, Ropt_list, tol, budgets, variant, image_id, scale):
+    """Branch & bound có certificate cho min_{|S|=k} R(S), với từng k.
+
+    Biết sẵn (chi phí nền): LB(S) <= R(S) cho mọi |S| = k, tính từ deletion witness (mask `dels`)
+    và, nếu use_ksets, từ [s(S)]_+ (cần g trên mọi tập cỡ k).
+    Verify ứng viên theo LB tăng dần (tie: s tăng dần): verify S = query toàn bộ face {T ⊇ S} -> R(S) chính xác.
+    Dừng khi LB của ứng viên kế tiếp >= R tốt nhất đã verify  =>  tập đó tối ưu, có certificate.
+    Certified gap tại mỗi thời điểm = R(best) - min{R(best), LB nhỏ nhất chưa verify}  (>= Reg thật).
+    """
+    Q = 1 << n
+    s_np, R_np, LB_np = sem.s.numpy(), sem.R.numpy(), LB.numpy()
+    rows = []
+    for k in range(n + 1):
+        ids = idx[pc == k].numpy()
+        lb = LB_np[ids]
+        order = np.lexsort((s_np[ids], lb))
+        known = dels.clone()
+        if use_ksets:
+            known |= pc == k
+        known[full] = True
+        rec = dict(image=image_id, n=n, scale=scale, variant=variant, k=k,
+                   n_cand=int(len(ids)), q_base=int(known.sum()))
+        for b in budgets:
+            rec[f"gap@q{b}"] = float("nan")
+            rec[f"reg@q{b}"] = float("nan")
+        best_val, best_set, n_ver = math.inf, None, 0
+        for pos, j in enumerate(order):
+            if best_set is not None and lb[j] >= best_val - tol:
+                break                                  # đã certify tối ưu
+            S = int(ids[j])
+            known |= (idx & S) == S
+            n_ver += 1
+            r = float(R_np[S])
+            if r < best_val:
+                best_val, best_set = r, S
+            q = int(known.sum())
+            lb_rest = float(lb[order[pos + 1]]) if pos + 1 < len(order) else math.inf
+            gap = max(0.0, best_val - min(best_val, lb_rest))
+            for b in budgets:
+                if q <= b * Q:
+                    rec[f"gap@q{b}"] = gap
+                    rec[f"reg@q{b}"] = best_val - Ropt_list[k]
+        rec.update(n_verified=n_ver, q_final=int(known.sum()), reg_final=best_val - Ropt_list[k])
+        rows.append(rec)
+    return rows
 
 
 def _hs_selection(sem, Rm, n, m, idx, pc, full, tol):
@@ -194,6 +242,18 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
         low = torch.maximum(Rm, sem.s.clamp(min=0.0))
         c28_Bk[m] = [float(low[pc == k].min()) for k in range(n + 1)]   # C28 (có [s]_+)
         c28p_Bk[m] = [float(Rm[pc == k].min()) for k in range(n + 1)]   # C28 thuần deletion
+    # branch & bound có certificate (sup/suff), dùng witness bậc cao nhất
+    rows_bnb = []
+    if Rm_by_m:
+        mb = max(Rm_by_m)
+        Rmb = Rm_by_m[mb]
+        dels_b = pc >= n - mb
+        Ropt_list = [float(bestR["opt"][k]) for k in range(n + 1)]
+        for variant, LB, use_k in ((f"bnb{mb}", torch.maximum(Rmb, sem.s.clamp(min=0.0)), True),
+                                   (f"bnbp{mb}", Rmb, False)):
+            rows_bnb.extend(_bnb_rows(sem, LB, dels_b, use_k, n, idx, pc, full, Ropt_list, tol,
+                                      cfg.q_budgets, variant, image_id, scale))
+
     aux = dict(
         sem=sem, ctx=ctx, n=n, scale=scale, eps=eps, tol=tol, image_id=image_id,
         eta_fracs=cfg.eta_fracs, maxh=img["mu_binary"], c28_Bk=c28_Bk, c28p_Bk=c28p_Bk,
@@ -238,7 +298,7 @@ def analyze(g: torch.Tensor, n: int, image_id: str, cfg: BenchConfig, meta: dict
             rows_rank.append(r_rank)
 
     img["time_s"] = time.time() - t0
-    return img, rows_img_k, rows_k, rows_rank
+    return img, rows_img_k, rows_k, rows_rank, rows_bnb
 
 
 def _evaluate(perm, sname, obj, mname, c, aux):

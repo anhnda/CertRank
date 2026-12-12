@@ -1,5 +1,23 @@
 # certrank_bench: benchmark exact giai đoạn A (§10.2)
 
+## Thay đổi ở v0.5
+
+**Branch & bound có certificate** cho $\min_{|S|=k}R(S)$ (sup/suff), kết quả ghi vào file mới `per_bnb.csv`. Quy trình cho mỗi $k$:
+1. Tính lower bound rẻ cho **mọi** $|S|=k$:
+   - `bnb{m}`: $\mathrm{LB}=\max\{R_m,[s]_+\}$, cần witness và $g$ trên mọi tập cỡ $k$;
+   - `bnbp{m}`: $\mathrm{LB}=R_m$, chỉ cần witness.
+2. Verify ứng viên theo LB tăng dần. Verify nghĩa là query toàn bộ face, để biết $R(S)$ chính xác.
+3. Dừng khi LB kế tiếp $\ge$ $R$ tốt nhất đã verify. Lúc đó tập tốt nhất **tối ưu, có certificate**.
+
+Các cột của `per_bnb.csv`:
+- `q_base`: chi phí LB;
+- `q_final`: tổng chi phí để certify tối ưu chính xác;
+- `n_verified`: số face đã verify;
+- `gap@q{B}`, `reg@q{B}`: certified gap và regret thật tại ngân sách $B\cdot2^n$ (tính anytime);
+- `reg_final`: phải bằng 0, đây là sanity check.
+
+`aggregate.py` có thêm mục BRANCH & BOUND. `compare_runs.py` thêm các dòng `bnb*` vào bảng PIPELINE.
+
 ## Thay đổi ở v0.4
 
 Thêm hai method chọn tập bằng deletion witness. Chỉ có trong context sup/suff, với mỗi $m$ trong `--c28-m`:

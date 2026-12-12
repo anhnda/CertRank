@@ -59,17 +59,18 @@ def main():
     if not files:
         sys.exit(f"Không có file .pt trong {args.tables}")
 
-    per_image, per_image_k, per_k, per_rank = [], [], [], []
+    per_image, per_image_k, per_k, per_rank, per_bnb = [], [], [], [], []
     for fi, path in enumerate(files, 1):
         d = _load(path)
         meta = {key: d[key] for key in ("target", "label", "tau", "baseline", "model", "seg_method")
                 if key in d}
         t0 = time.time()
-        img, rik, rk_, rr = analyze(d["g"], int(d["n"]), path.stem, cfg, meta)
+        img, rik, rk_, rr, rb = analyze(d["g"], int(d["n"]), path.stem, cfg, meta)
         per_image.append(img)
         per_image_k.extend(rik)
         per_k.extend(rk_)
         per_rank.extend(rr)
+        per_bnb.extend(rb)
         bad = sum(not r["cert_ok"] for r in rk_)
         idres = max(img["sup_identity_resid"], img["ins_identity_resid"])
         print(f"[{fi}/{len(files)}] {path.stem}: n={img['n']} scale={img['scale']:.4f} "
@@ -80,6 +81,8 @@ def main():
         pd.DataFrame(per_image_k).to_csv(out / "per_image_k.csv", index=False)
         pd.DataFrame(per_k).to_csv(out / "per_k.csv", index=False)
         pd.DataFrame(per_rank).to_csv(out / "per_rank.csv", index=False)
+        if per_bnb:
+            pd.DataFrame(per_bnb).to_csv(out / "per_bnb.csv", index=False)
     print(f"Xong. Kết quả trong {out}/")
 
 
